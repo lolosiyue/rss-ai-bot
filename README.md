@@ -23,7 +23,7 @@
 新增以下 Secrets：
 
 - `DISCORD_WEBHOOK_URL`: Discord Webhook URL
-- `DEEPSEEK_API_KEY`: Deepseek API Key
+- `CMD_API_KEY`: Command Code API Key（用於呼叫 `tencent/hy4-flash` 產生摘要）
 - `GEMINI_API_KEY`: Google Gemini API Key
 - `GIST_TOKEN`: GitHub Personal Access Token
 - `GIST_ID`: GitHub Gist ID
@@ -55,12 +55,9 @@ Actions → RSS AI Bot → Run workflow
 
 ## 📅 執行頻率
 
-每日香港時間 00:23（UTC 16:23）排程一次，每批最多 60 篇。GitHub Actions 可能延遲啟動。
+每日香港時間 00:23（UTC 16:23）排程一次，每批最多 60 篇，並禁止並行執行。GitHub Actions 可能延遲啟動。
 
-工作流程設定 `WAIT_FOR_OFF_PEAK=1`。每次 DeepSeek 請求和重試前均檢查實際時間。
-若撞上尖峰，保留當前批次在記憶體中，等到香港時間 12:00 或 18:00 後再檢查並繼續。
-等待期間佔用 runner，整個作業限時 300 分鐘，並禁止並行執行。若作業中斷，未儲存的文章只能從後續 RSS 重新取得。
-本機未設定此變數時，尖峰仍直接略過。
+摘要服務改用 Command Code Provider API 的 `tencent/hy4-flash`（關閉推理輸出），不再因 DeepSeek 尖峰計價而等待或略過文章。若作業中斷，未儲存的文章只能從後續 RSS 重新取得。
 
 ## 📄 授權
 

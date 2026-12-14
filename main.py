@@ -7,7 +7,6 @@ RSS AI Bot - 主程式
 import json
 import os
 import sys
-import time
 from datetime import datetime
 from src.rss_fetcher import RSSFetcher
 from src.ai_summarizer import AISummarizer
@@ -45,7 +44,7 @@ def check_env_vars():
     """檢查必要的環境變數"""
     required_vars = {
         'DISCORD_WEBHOOK_URL': 'Discord Webhook URL',
-        'DEEPSEEK_API_KEY': 'DeepSeek API Key',
+        'CMD_API_KEY': 'Command Code API Key',
         'GIST_TOKEN': 'GitHub Personal Access Token',
         'GIST_ID': 'GitHub Gist ID'
     }
@@ -74,9 +73,7 @@ def main():
     # 初始化模組
     storage = Storage()
     fetcher = RSSFetcher(config['feeds'])
-    summarizer = AISummarizer(
-        sleeper=time.sleep if os.getenv("WAIT_FOR_OFF_PEAK") == "1" else None
-    )
+    summarizer = AISummarizer()
     notifier = DiscordNotifier(os.getenv('DISCORD_WEBHOOK_URL'))
     
     try:

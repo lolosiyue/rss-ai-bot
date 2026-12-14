@@ -1,58 +1,41 @@
-"""AI 總結模組 - DeepSeek 版"""
+"""AI 總結模組 - Command Code Hy4 Flash 版"""
 
 import os
 import re
-from datetime import datetime, timezone
-from typing import Optional
 
 from openai import OpenAI
 
-from src.deepseek_pricing import BEIJING, PEAK_WINDOWS, is_deepseek_peak
+COMMAND_CODE_BASE_URL = "https://api.commandcode.ai/provider/v1"
+DEFAULT_MODEL = "tencent/hy4-flash"
 
 
 class AISummarizer:
-    """AI 文章總結器（DeepSeek 版）"""
+    """AI 文章總結器（Command Code / Hy4 Flash）"""
 
-    # 首次 + 1 次重試。SDK 重試設為 0，避免重試繞過尖峰檢查。
+    # 首次 + 1 次重試；SDK 重試設為 0，由本模組統一控制重試次數。
     _ATTEMPTS = 2
 
-    def __init__(self, client=None, clock=None, *, sleeper=None):
+    def __init__(self, client=None):
         if client is None:
             self.client = OpenAI(
-                api_key=os.getenv("DEEPSEEK_API_KEY"),
-                base_url="https://api.deepseek.com",
+                api_key=os.getenv("CMD_API_KEY"),
+                base_url=COMMAND_CODE_BASE_URL,
                 timeout=45.0,
                 max_retries=0,
             )
         else:
             self.client = client
-        self._sleep = sleeper
-        self._clock = clock or (lambda: datetime.now(timezone.utc))
-        self.model = os.getenv("DEEPSEEK_MODEL", "deepseek-v4-flash")
+        self.model = os.getenv("CMD_MODEL") or DEFAULT_MODEL
 
         self.success_count = 0
         self.fail_count = 0
-        self.peak_skip_count = 0
 
-    def summarize(self, title: str, content: str) -> Optional[str]:
-        """總結文章。排程模式保留文章等到離峰，未提供 sleeper 時略過。"""
+    def summarize(self, title: str, content: str) -> str:
+        """總結文章。"""
         content = self._clean_html(content)
         content = content[:6000]
 
         for attempt in range(self._ATTEMPTS):
-            # 每一次會計費的請求（含重試）當下重查，不只在作業開始時查一次。
-            while is_deepseek_peak(now := self._clock()):
-                if self._sleep is not None:
-                    local = now.astimezone(BEIJING)
-                    end = next(end for start, end in PEAK_WINDOWS if start <= local.time() < end)
-                    resume = datetime.combine(local.date(), end, tzinfo=BEIJING)
-                    print(f"⏸️ 保留本批文章，香港時間 {resume:%H:%M} 再檢查離峰狀態")
-                    self._sleep((resume - local).total_seconds() + 5)
-                    continue
-                self.peak_skip_count += 1
-                print("⏸️ DeepSeek 尖峰計價，不呼叫 API，這篇留待下次離峰")
-                return None
-
             try:
                 response = self.client.chat.completions.create(
                     model=self.model,
@@ -83,10 +66,10 @@ class AISummarizer:
                     temperature=0.3,
                     max_tokens=400,
                     stream=False,
-                    extra_body={"thinking": {"type": "disabled"}},
+                    reasoning_effort="off",
                 )
             except Exception as e:
-                print(f"❌ DeepSeek API 錯誤: {e}")
+                print(f"❌ Command Code API 錯誤: {e}")
                 if attempt + 1 < self._ATTEMPTS:
                     continue
                 self.fail_count += 1
@@ -97,7 +80,7 @@ class AISummarizer:
                 self.success_count += 1
                 return summary
 
-            print("❌ DeepSeek 回傳空摘要")
+            print("❌ Command Code 回傳空摘要")
             self.fail_count += 1
             return self._simple_summary(content)
 
@@ -117,11 +100,8 @@ class AISummarizer:
     def print_stats(self):
         """印出統計資訊"""
         total = self.success_count + self.fail_count
-        if total > 0 or self.peak_skip_count:
+        if total > 0:
             print("\n📊 AI 總結統計：")
-            if total > 0:
-                success_rate = (self.success_count / total) * 100
-                print(f"   成功：{self.success_count}/{total} ({success_rate:.1f}%)")
-                print(f"   失敗：{self.fail_count}/{total}")
-            if self.peak_skip_count:
-                print(f"   尖峰略過：{self.peak_skip_count}（未呼叫 API，未標記已讀）")
+            success_rate = (self.success_count / total) * 100
+            print(f"   成功：{self.success_count}/{total} ({success_rate:.1f}%)")
+            print(f"   失敗：{self.fail_count}/{total}")

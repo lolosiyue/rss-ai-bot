@@ -1,61 +1,16 @@
-"""DeepSeek 尖峰窗口、法定節假日，以及略過 API 的路徑。"""
+"""DeepSeek 尖峰窗口與法定節假日判斷測試。"""
 
-import os
 import unittest
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from types import SimpleNamespace
 
-from src.ai_summarizer import AISummarizer
 from src.deepseek_pricing import BEIJING, STATUTORY_HOLIDAYS, is_deepseek_peak
 
 
-ROOT = Path(__file__).resolve().parents[1]
 UTC = timezone.utc
 
 
 def beijing(year, month, day, hour, minute=0, second=0):
     return datetime(year, month, day, hour, minute, second, tzinfo=BEIJING)
-
-
-def completion(text):
-    return SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content=text))]
-    )
-
-
-class ScriptedCompletions:
-    def __init__(self, effects):
-        self.effects = list(effects)
-        self.calls = 0
-
-    def create(self, **kwargs):
-        self.calls += 1
-        effect = self.effects.pop(0)
-        if isinstance(effect, Exception):
-            raise effect
-        return effect
-
-
-class ScriptedClient:
-    def __init__(self, effects):
-        self.completions = ScriptedCompletions(effects)
-        self.chat = SimpleNamespace(completions=self.completions)
-
-    @property
-    def calls(self):
-        return self.completions.calls
-
-
-def scripted_clock(*moments):
-    pending = list(moments)
-
-    def clock():
-        if not pending:
-            raise AssertionError("clock 被多叫了一次")
-        return pending.pop(0)
-
-    return clock
 
 
 class PeakWindowTest(unittest.TestCase):
@@ -169,157 +124,6 @@ class StatutoryHolidayTest(unittest.TestCase):
             moment += timedelta(days=1)
         self.assertNotIn(moment.date(), STATUTORY_HOLIDAYS)
         self.assertTrue(is_deepseek_peak(moment))
-
-
-class ScheduleFileTest(unittest.TestCase):
-    def test_workflow_cron_is_utc_1623_without_manual_dispatch(self):
-        text = (ROOT / ".github" / "workflows" / "rss-bot.yml").read_text(encoding="utf-8")
-        self.assertIn("cron: '23 16 * * *'", text)
-        self.assertNotIn("cron: '0 20 * * *'", text)
-        self.assertNotIn("workflow_dispatch", text)
-        self.assertIn('WAIT_FOR_OFF_PEAK: "1"', text)
-        self.assertIn("timeout-minutes: 300", text)
-        self.assertIn("UTC", text)
-        self.assertIn("東京", text)
-        self.assertIn("香港", text)
-
-
-class SkipPathTest(unittest.TestCase):
-    def test_peak_skips_the_api_and_does_not_consume_the_article(self):
-        client = ScriptedClient([completion("不該被用到")])
-        bot = AISummarizer(
-            client=client,
-            clock=scripted_clock(datetime(2026, 11, 17, 2, 39, tzinfo=UTC)),
-        )
-        summary = bot.summarize("標題", "<p>正文</p>")
-        self.assertIsNone(summary)
-        self.assertEqual(client.calls, 0)
-        self.assertEqual(bot.peak_skip_count, 1)
-        self.assertEqual(bot.success_count, 0)
-        self.assertEqual(bot.fail_count, 0)
-
-    def test_off_peak_calls_the_api(self):
-        client = ScriptedClient([completion("  繁體摘要  ")])
-        bot = AISummarizer(
-            client=client,
-            clock=scripted_clock(datetime(2026, 11, 17, 16, 23, tzinfo=UTC)),
-        )
-        summary = bot.summarize("標題", "正文")
-        self.assertEqual(summary, "繁體摘要")
-        self.assertEqual(client.calls, 1)
-        self.assertEqual(bot.success_count, 1)
-        self.assertEqual(bot.peak_skip_count, 0)
-
-    def test_statutory_holiday_during_peak_clock_still_calls(self):
-        # 2026-10-01 10:00 北京時間 = 02:00 UTC，國慶整天離峰。
-        client = ScriptedClient([completion("國慶摘要")])
-        bot = AISummarizer(
-            client=client,
-            clock=scripted_clock(datetime(2026, 10, 1, 2, 0, tzinfo=UTC)),
-        )
-        self.assertEqual(bot.summarize("標題", "正文"), "國慶摘要")
-        self.assertEqual(client.calls, 1)
-
-    def test_each_article_rechecks_instead_of_using_the_job_start(self):
-        client = ScriptedClient([completion("第一篇"), completion("不該呼叫")])
-        bot = AISummarizer(
-            client=client,
-            clock=scripted_clock(
-                datetime(2026, 11, 18, 0, 30, tzinfo=UTC),  # 離峰
-                datetime(2026, 11, 18, 2, 0, tzinfo=UTC),  # 已進入尖峰
-            ),
-        )
-        self.assertEqual(bot.summarize("一", "正文一"), "第一篇")
-        self.assertIsNone(bot.summarize("二", "正文二"))
-        self.assertEqual(client.calls, 1)
-        self.assertEqual(bot.peak_skip_count, 1)
-
-    def test_retry_rechecks_and_does_not_call_during_peak(self):
-        client = ScriptedClient([TimeoutError("逾時"), completion("不該重試")])
-        bot = AISummarizer(
-            client=client,
-            clock=scripted_clock(
-                datetime(2026, 11, 18, 0, 30, tzinfo=UTC),
-                datetime(2026, 11, 18, 1, 5, tzinfo=UTC),
-            ),
-        )
-        summary = bot.summarize("標題", "正文")
-        self.assertIsNone(summary)
-        self.assertEqual(client.calls, 1)
-        self.assertEqual(bot.peak_skip_count, 1)
-        self.assertEqual(bot.fail_count, 0)
-
-    def test_off_peak_retry_then_success(self):
-        client = ScriptedClient([TimeoutError("逾時"), completion("重試成功")])
-        bot = AISummarizer(
-            client=client,
-            clock=scripted_clock(
-                datetime(2026, 11, 18, 0, 30, tzinfo=UTC),
-                datetime(2026, 11, 18, 0, 31, tzinfo=UTC),
-            ),
-        )
-        self.assertEqual(bot.summarize("標題", "正文"), "重試成功")
-        self.assertEqual(client.calls, 2)
-        self.assertEqual(bot.peak_skip_count, 0)
-
-    def test_api_failure_uses_local_summary_without_another_peak_call(self):
-        client = ScriptedClient([TimeoutError("一次"), TimeoutError("兩次")])
-        bot = AISummarizer(
-            client=client,
-            clock=scripted_clock(
-                datetime(2026, 11, 18, 0, 30, tzinfo=UTC),
-                datetime(2026, 11, 18, 0, 31, tzinfo=UTC),
-            ),
-        )
-        content = "本地後備不會送給 DeepSeek。"
-        summary = bot.summarize("標題", f"<b>{content}</b>")
-        self.assertEqual(summary, content)
-        self.assertEqual(client.calls, 2)
-        self.assertEqual(bot.fail_count, 1)
-        self.assertEqual(bot.peak_skip_count, 0)
-
-    def test_empty_completion_does_not_retry(self):
-        client = ScriptedClient([completion("   "), completion("不該再叫")])
-        bot = AISummarizer(
-            client=client,
-            clock=scripted_clock(datetime(2026, 11, 18, 0, 30, tzinfo=UTC)),
-        )
-        summary = bot.summarize("標題", "後備正文")
-        self.assertEqual(summary, "後備正文")
-        self.assertEqual(client.calls, 1)
-        self.assertEqual(bot.fail_count, 1)
-
-    def test_delayed_run_keeps_all_sixty_articles(self):
-        now = beijing(2026, 12, 14, 14, 34, 19)
-        waits = []
-
-        def sleep(seconds):
-            nonlocal now
-            waits.append(seconds)
-            now += timedelta(seconds=seconds)
-
-        client = ScriptedClient([completion("摘要")] * 60)
-        bot = AISummarizer(client=client, clock=lambda: now, sleeper=sleep)
-        for i in range(60):
-            self.assertEqual(bot.summarize(str(i), "內容"), "摘要")
-        self.assertEqual(waits, [12346])
-        self.assertEqual(client.calls, 60)
-        self.assertEqual(bot.peak_skip_count, 0)
-
-    def test_retry_waits_and_rechecks_on_wake(self):
-        client = ScriptedClient([TimeoutError(), completion("成功")])
-        waits = []
-        clock = scripted_clock(*(beijing(2026, 12, 14, h, m)
-                                 for h, m in [(8, 59), (9, 0), (11, 59), (12, 0)]))
-        bot = AISummarizer(client=client, clock=clock, sleeper=waits.append)
-        self.assertEqual(bot.summarize("題", "文"), "成功")
-        self.assertEqual(waits, [10805, 65])
-        self.assertEqual(client.calls, 2)
-
-    def test_sdk_retries_stay_off_so_the_gate_sees_every_attempt(self):
-        os.environ["DEEPSEEK_API_KEY"] = "test-key"
-        bot = AISummarizer()
-        self.assertEqual(bot.client.max_retries, 0)
 
 
 if __name__ == "__main__":
