@@ -91,6 +91,27 @@ class AISummarizerCallTest(unittest.TestCase):
         self.assertIn("標題：測試標題", req["messages"][1]["content"])
         self.assertIn("內容：第一句 第二句", req["messages"][1]["content"])
 
+    def test_system_prompt_requires_well_known_translation_with_original(self):
+        client = RecordingClient([completion("摘要")])
+        bot = AISummarizer(client=client)
+
+        bot.summarize("標題", "正文")
+
+        system_msg = client.requests[0]["messages"][0]
+        self.assertEqual(system_msg["role"], "system")
+        prompt = system_msg["content"]
+        self.assertIn("140 字以內", prompt)
+        self.assertIn("只輸出一段摘要", prompt)
+        self.assertIn("必須保留事件主體", prompt)
+        self.assertIn("客觀中立", prompt)
+        self.assertIn("全文使用繁體中文", prompt)
+        self.assertIn("作品、角色、人名、品牌、活動", prompt)
+        self.assertIn("必須寫成「譯名（原文）」", prompt)
+        self.assertIn("機動戰士高達（機動戦士ガンダム）", prompt)
+        self.assertIn("沒有通行中文譯名時可保留原文，不要硬造譯名", prompt)
+        self.assertNotIn("優先保留原文", prompt)
+        self.assertNotIn("可用「中文譯名（原文）」", prompt)
+
     def test_retry_once_then_succeed(self):
         client = RecordingClient([TimeoutError("逾時"), completion("重試成功")])
         bot = AISummarizer(client=client)
@@ -169,7 +190,7 @@ class MainAndWorkflowConfigTest(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn("cron: '23 16 * * *'", text)
-        self.assertNotIn("workflow_dispatch", text)
+        self.assertIn("workflow_dispatch:", text)
         self.assertIn("CMD_API_KEY: ${{ secrets.CMD_API_KEY }}", text)
         self.assertNotIn("DEEPSEEK_API_KEY", text)
         self.assertNotIn("WAIT_FOR_OFF_PEAK", text)
