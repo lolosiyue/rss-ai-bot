@@ -5,6 +5,7 @@ on:
   # 每日一次：23 16 * * * = UTC 16:23 = 東京 01:23 / 香港 00:23（都是翌日清晨）。
   schedule:
     - cron: '23 16 * * *'
+  workflow_dispatch:
 
 concurrency:
   group: rss-ai-bot
