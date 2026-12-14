@@ -118,13 +118,17 @@ def main():
             print(f"\n[{i}/{max_articles}] {article['title'][:60]}...")
             print(f"   來源：{article['source']}")
             
-            summary = summarizer.summarize(article['title'], article['content'])
+            summary, summary_model = summarizer.summarize_with_model(
+                article['title'], article['content']
+            )
             
             if summary:
                 article['summary'] = summary
+                article['summary_model'] = summary_model
                 summarized_articles.append(article)
                 read_articles.append(article['id'])
-                print(f"   ✅ 總結：{summary[:80]}...")
+                model_label = summary_model or "簡單摘要"
+                print(f"   ✅ 總結（{model_label}）：{summary[:80]}...")
             else:
                 print("   ⚠️ 略過，未標記已讀")
         

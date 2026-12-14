@@ -8,7 +8,12 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest import mock
 
-from src.ai_summarizer import AISummarizer, COMMAND_CODE_BASE_URL, DEFAULT_MODEL
+from src.ai_summarizer import (
+    AISummarizer,
+    COMMAND_CODE_BASE_URL,
+    DEFAULT_FALLBACK_MODEL,
+    DEFAULT_MODEL,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -57,12 +62,25 @@ class AISummarizerConfigTest(unittest.TestCase):
         self.assertEqual(bot.client.max_retries, 0)
         self.assertEqual(bot.model, DEFAULT_MODEL)
         self.assertEqual(bot.model, "tencent/hy4-flash")
+        self.assertEqual(bot.fallback_model, DEFAULT_FALLBACK_MODEL)
+        self.assertEqual(bot.fallback_model, "deepseek/deepseek-v4-flash")
 
     def test_cmd_model_env_overrides_default(self):
         env = {"CMD_API_KEY": "test-cmd-key", "CMD_MODEL": "tencent/custom-model"}
         with mock.patch.dict(os.environ, env, clear=True):
             bot = AISummarizer()
         self.assertEqual(bot.model, "tencent/custom-model")
+        self.assertEqual(bot.fallback_model, "deepseek/deepseek-v4-flash")
+
+    def test_cmd_fallback_model_env_overrides_default(self):
+        env = {
+            "CMD_API_KEY": "test-cmd-key",
+            "CMD_FALLBACK_MODEL": "deepseek/deepseek-v4.1-flash",
+        }
+        with mock.patch.dict(os.environ, env, clear=True):
+            bot = AISummarizer()
+        self.assertEqual(bot.model, "tencent/hy4-flash")
+        self.assertEqual(bot.fallback_model, "deepseek/deepseek-v4.1-flash")
 
     def test_does_not_depend_on_deepseek_pricing(self):
         source = (ROOT / "src" / "ai_summarizer.py").read_text(encoding="utf-8")
@@ -76,10 +94,15 @@ class AISummarizerCallTest(unittest.TestCase):
         client = RecordingClient([completion("  繁體摘要內容  ")])
         bot = AISummarizer(client=client)
 
-        summary = bot.summarize("測試標題", "<p>第一句</p>  <div>第二句</div>")
+        summary, used_model = bot.summarize_with_model(
+            "測試標題", "<p>第一句</p>  <div>第二句</div>"
+        )
 
         self.assertEqual(summary, "繁體摘要內容")
+        self.assertEqual(used_model, "tencent/hy4-flash")
+        self.assertEqual(bot.last_model, "tencent/hy4-flash")
         self.assertEqual(bot.success_count, 1)
+        self.assertEqual(bot.fallback_count, 0)
         self.assertEqual(bot.fail_count, 0)
         self.assertEqual(len(client.requests), 1)
 
@@ -116,33 +139,207 @@ class AISummarizerCallTest(unittest.TestCase):
         client = RecordingClient([TimeoutError("逾時"), completion("重試成功")])
         bot = AISummarizer(client=client)
 
-        summary = bot.summarize("標題", "正文")
+        summary, used_model = bot.summarize_with_model("標題", "正文")
 
         self.assertEqual(summary, "重試成功")
+        self.assertEqual(used_model, "tencent/hy4-flash")
+        self.assertEqual(bot.last_model, "tencent/hy4-flash")
         self.assertEqual(len(client.requests), 2)
+        self.assertEqual(
+            [r["model"] for r in client.requests],
+            ["tencent/hy4-flash", "tencent/hy4-flash"],
+        )
         self.assertEqual(bot.success_count, 1)
+        self.assertEqual(bot.fallback_count, 0)
         self.assertEqual(bot.fail_count, 0)
 
-    def test_api_failure_falls_back_to_simple_summary_after_two_attempts(self):
-        client = RecordingClient([TimeoutError("一次"), TimeoutError("兩次")])
+    def test_api_failure_after_retries_falls_back_to_deepseek_with_same_prompt(self):
+        client = RecordingClient(
+            [
+                TimeoutError("一次"),
+                TimeoutError("兩次"),
+                completion("  後備 DeepSeek 摘要  "),
+            ]
+        )
         bot = AISummarizer(client=client)
 
-        summary = bot.summarize("標題", "<b>後備正文內容</b>")
+        summary, used_model = bot.summarize_with_model("測試標題", "<p>測試內文</p>")
+
+        self.assertEqual(summary, "後備 DeepSeek 摘要")
+        self.assertEqual(used_model, "deepseek/deepseek-v4-flash")
+        self.assertEqual(bot.last_model, "deepseek/deepseek-v4-flash")
+        self.assertEqual(len(client.requests), 3)
+        self.assertEqual(
+            [r["model"] for r in client.requests],
+            [
+                "tencent/hy4-flash",
+                "tencent/hy4-flash",
+                "deepseek/deepseek-v4-flash",
+            ],
+        )
+        self.assertEqual(
+            client.requests[2]["messages"], client.requests[0]["messages"]
+        )
+        self.assertEqual(client.requests[2]["reasoning_effort"], "off")
+        self.assertEqual(client.requests[2]["temperature"], 0.3)
+        self.assertEqual(client.requests[2]["max_tokens"], 400)
+        self.assertFalse(client.requests[2]["stream"])
+        self.assertEqual(bot.success_count, 1)
+        self.assertEqual(bot.fallback_count, 1)
+        self.assertEqual(bot.fail_count, 0)
+
+    def test_api_failure_on_primary_and_fallback_uses_simple_summary(self):
+        client = RecordingClient(
+            [TimeoutError("一次"), TimeoutError("兩次"), RuntimeError("後備失敗")]
+        )
+        bot = AISummarizer(client=client)
+
+        summary, used_model = bot.summarize_with_model("標題", "<b>後備正文內容</b>")
 
         self.assertEqual(summary, "後備正文內容")
-        self.assertEqual(len(client.requests), 2)
+        self.assertIsNone(used_model)
+        self.assertIsNone(bot.last_model)
+        self.assertEqual(len(client.requests), 3)
+        self.assertEqual(
+            [r["model"] for r in client.requests],
+            [
+                "tencent/hy4-flash",
+                "tencent/hy4-flash",
+                "deepseek/deepseek-v4-flash",
+            ],
+        )
         self.assertEqual(bot.success_count, 0)
+        self.assertEqual(bot.fallback_count, 0)
         self.assertEqual(bot.fail_count, 1)
 
-    def test_empty_completion_does_not_retry_and_uses_fallback(self):
-        client = RecordingClient([completion("   "), completion("不該再叫")])
+    def test_empty_completion_skips_primary_retry_and_uses_fallback_model(self):
+        client = RecordingClient([completion("   "), completion("DeepSeek 補上摘要")])
         bot = AISummarizer(client=client)
 
-        summary = bot.summarize("標題", "後備正文")
+        summary, used_model = bot.summarize_with_model("標題", "後備正文")
+
+        self.assertEqual(summary, "DeepSeek 補上摘要")
+        self.assertEqual(used_model, "deepseek/deepseek-v4-flash")
+        self.assertEqual(bot.last_model, "deepseek/deepseek-v4-flash")
+        self.assertEqual(len(client.requests), 2)
+        self.assertEqual(
+            [r["model"] for r in client.requests],
+            ["tencent/hy4-flash", "deepseek/deepseek-v4-flash"],
+        )
+        self.assertEqual(bot.success_count, 1)
+        self.assertEqual(bot.fallback_count, 1)
+        self.assertEqual(bot.fail_count, 0)
+
+    def test_empty_completion_on_primary_and_fallback_uses_simple_summary(self):
+        client = RecordingClient([completion("   "), completion("  ")])
+        bot = AISummarizer(client=client)
+
+        summary, used_model = bot.summarize_with_model("標題", "後備正文")
 
         self.assertEqual(summary, "後備正文")
-        self.assertEqual(len(client.requests), 1)
+        self.assertIsNone(used_model)
+        self.assertIsNone(bot.last_model)
+        self.assertEqual(len(client.requests), 2)
         self.assertEqual(bot.success_count, 0)
+        self.assertEqual(bot.fallback_count, 0)
+        self.assertEqual(bot.fail_count, 1)
+
+    def test_refusal_triggers_deepseek_fallback_with_same_prompt(self):
+        refusal = (
+            "Sorry, I haven't learned how to answer this question yet "
+            "and cannot provide relevant information at this time."
+        )
+        client = RecordingClient([completion(refusal), completion("4Gamers 新聞繁中摘要")])
+        bot = AISummarizer(client=client)
+
+        summary, used_model = bot.summarize_with_model("成人向新聞標題", "新聞內文")
+
+        self.assertEqual(summary, "4Gamers 新聞繁中摘要")
+        self.assertEqual(used_model, "deepseek/deepseek-v4-flash")
+        self.assertEqual(bot.last_model, "deepseek/deepseek-v4-flash")
+        self.assertEqual(len(client.requests), 2)
+        self.assertEqual(
+            [r["model"] for r in client.requests],
+            ["tencent/hy4-flash", "deepseek/deepseek-v4-flash"],
+        )
+        self.assertEqual(
+            client.requests[1]["messages"], client.requests[0]["messages"]
+        )
+        self.assertEqual(client.requests[1]["reasoning_effort"], "off")
+        self.assertEqual(bot.success_count, 1)
+        self.assertEqual(bot.fallback_count, 1)
+        self.assertEqual(bot.fail_count, 0)
+
+    def test_refusal_on_primary_and_fallback_uses_simple_summary(self):
+        refusal = (
+            "Sorry, I haven't learned how to answer this question yet "
+            "and cannot provide relevant information at this time."
+        )
+        client = RecordingClient(
+            [completion(refusal), completion("I'm sorry, I cannot summarize this content.")]
+        )
+        bot = AISummarizer(client=client)
+
+        summary, used_model = bot.summarize_with_model("成人向新聞標題", "<p>原文節錄內容</p>")
+
+        self.assertEqual(summary, "原文節錄內容")
+        self.assertIsNone(used_model)
+        self.assertIsNone(bot.last_model)
+        self.assertEqual(len(client.requests), 2)
+        self.assertEqual(bot.success_count, 0)
+        self.assertEqual(bot.fallback_count, 0)
+        self.assertEqual(bot.fail_count, 1)
+
+    def test_refusal_detection_does_not_misclassify_normal_summaries(self):
+        explicit_refusals = [
+            "Sorry, I haven't learned how to answer this question yet and cannot provide relevant information at this time.",
+            "  sorry, I haven't learned how to answer this question yet. ",
+            "I'm sorry, I cannot assist with that request.",
+            "Sorry, I can't summarize this content.",
+            "I cannot fulfill this request.",
+            "抱歉，我还没有学会如何回答这个问题，暂时无法提供相关信息。",
+            "很抱歉，我暫時無法總結這篇文章的內容。",
+            "作為一個 AI 助手，我無法處理此請求。",
+        ]
+        for text in explicit_refusals:
+            self.assertTrue(
+                AISummarizer._is_refusal(text), f"應該判定為拒答: {text}"
+            )
+
+        normal_summaries = [
+            "4Gamers 報導成人向視覺小說新作將於夏季在 Steam 發售，支援繁體中文。",
+            "研究發現大型語言模型常回覆「Sorry, I haven't learned how to answer this question yet」，引發社群討論。",
+            "任天堂表示對延期深感抱歉，目前無法提供更多發售資訊。",
+            "「抱歉，我無法回應尚未公布的專案」製作人在訪談中表示新作仍在開發。",
+            "騰訊混元與 DeepSeek 發布新版模型，重點強化長文摘要速度。",
+        ]
+        for text in normal_summaries:
+            self.assertFalse(
+                AISummarizer._is_refusal(text), f"不應誤判正常摘要: {text}"
+            )
+
+        client = RecordingClient([completion(normal_summaries[1])])
+        bot = AISummarizer(client=client)
+        summary, used_model = bot.summarize_with_model("AI 拒答研究", "內文")
+        self.assertEqual(summary, normal_summaries[1])
+        self.assertEqual(used_model, "tencent/hy4-flash")
+        self.assertEqual(len(client.requests), 1)
+
+    def test_same_primary_and_fallback_skips_duplicate_fallback_request(self):
+        client = RecordingClient([completion("   "), completion("不該被叫")])
+        env = {
+            "CMD_API_KEY": "test-cmd-key",
+            "CMD_MODEL": "deepseek/deepseek-v4-flash",
+            "CMD_FALLBACK_MODEL": "deepseek/deepseek-v4-flash",
+        }
+        with mock.patch.dict(os.environ, env, clear=True):
+            bot = AISummarizer(client=client)
+
+        summary, used_model = bot.summarize_with_model("標題", "後備正文")
+
+        self.assertEqual(summary, "後備正文")
+        self.assertIsNone(used_model)
+        self.assertEqual(len(client.requests), 1)
         self.assertEqual(bot.fail_count, 1)
 
 
@@ -198,6 +395,72 @@ class MainAndWorkflowConfigTest(unittest.TestCase):
         self.assertIn("UTC", text)
         self.assertIn("東京", text)
         self.assertIn("香港", text)
+
+    def test_main_propagates_actual_summary_model_to_notifier(self):
+        main_mod = self._import_main()
+
+        articles = [
+            {
+                "id": "a1",
+                "title": "主模型文章",
+                "content": "內容一",
+                "source": "4Gamers",
+                "link": "https://example.com/1",
+            },
+            {
+                "id": "a2",
+                "title": "後備模型文章",
+                "content": "內容二",
+                "source": "4Gamers",
+                "link": "https://example.com/2",
+            },
+            {
+                "id": "a3",
+                "title": "兜底文章",
+                "content": "內容三",
+                "source": "4Gamers",
+                "link": "https://example.com/3",
+            },
+        ]
+
+        fake_storage = mock.Mock()
+        fake_storage.load_read_articles.return_value = []
+        fake_fetcher = mock.Mock()
+        fake_fetcher.fetch_all.return_value = articles
+        fake_summarizer = mock.Mock()
+        fake_summarizer.summarize_with_model.side_effect = [
+            ("摘要一", "tencent/hy4-flash"),
+            ("摘要二", "deepseek/deepseek-v4-flash"),
+            ("內容三", None),
+        ]
+        fake_notifier = mock.Mock()
+
+        env = {
+            "DISCORD_WEBHOOK_URL": "https://example.com/hook",
+            "CMD_API_KEY": "test-key",
+            "GIST_TOKEN": "token",
+            "GIST_ID": "gist-id",
+        }
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(main_mod, "load_config", return_value={"feeds": []}),
+            mock.patch.object(main_mod, "Storage", return_value=fake_storage),
+            mock.patch.object(main_mod, "RSSFetcher", return_value=fake_fetcher),
+            mock.patch.object(main_mod, "AISummarizer", return_value=fake_summarizer),
+            mock.patch.object(main_mod, "DiscordNotifier", return_value=fake_notifier),
+        ):
+            main_mod.main()
+
+        fake_notifier.send_articles.assert_called_once()
+        sent_articles = fake_notifier.send_articles.call_args[0][0]
+        self.assertEqual(
+            [(a["id"], a["summary"], a["summary_model"]) for a in sent_articles],
+            [
+                ("a1", "摘要一", "tencent/hy4-flash"),
+                ("a2", "摘要二", "deepseek/deepseek-v4-flash"),
+                ("a3", "內容三", None),
+            ],
+        )
 
 
 if __name__ == "__main__":

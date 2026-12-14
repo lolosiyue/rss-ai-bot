@@ -53,7 +53,7 @@ class DiscordNotifier:
                 "description": summary,
                 "color": color,
                 "footer": {
-                    "text": f"來源: {article.get('source', 'RSS')} | AI: DeepSeek"
+                    "text": self._format_footer(article)
                 }
             }
             
@@ -90,6 +90,15 @@ class DiscordNotifier:
                 
         except Exception as e:
             print(f"❌ Discord 連線錯誤: {e}")
+
+    def _format_footer(self, article):
+        """組裝 Embed 底部文字，顯示來源與實際產出摘要的模型。"""
+        source = str(article.get('source') or 'RSS').strip() or 'RSS'
+        summary_model = str(article.get('summary_model') or '').strip()
+        if summary_model:
+            return f"來源: {source} | AI: {summary_model}"
+        return f"來源: {source} | 簡單摘要"
+
     def _get_color(self, text):
         """
         [新增] 根據關鍵字決定 Embed 顏色
