@@ -8,10 +8,15 @@ on:
   # 提早並錯開整點，是為了降低排程延遲滑進尖峰的機會。
   schedule:
     - cron: '23 16 * * *'
+
+concurrency:
+  group: rss-ai-bot
+  cancel-in-progress: false
+
 jobs:
   rss-bot:
     runs-on: ubuntu-latest
-    timeout-minutes: 10  # 最多執行 10 分鐘
+    timeout-minutes: 300  # 最長尖峰 4 小時，預留安裝、摘要與推送時間
     
     steps:
       - name: 📥 Checkout code
@@ -30,6 +35,7 @@ jobs:
       
       - name: 🤖 Run RSS Bot
         env:
+          WAIT_FOR_OFF_PEAK: "1"
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}

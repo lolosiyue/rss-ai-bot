@@ -177,6 +177,8 @@ class ScheduleFileTest(unittest.TestCase):
         self.assertIn("cron: '23 16 * * *'", text)
         self.assertNotIn("cron: '0 20 * * *'", text)
         self.assertNotIn("workflow_dispatch", text)
+        self.assertIn('WAIT_FOR_OFF_PEAK: "1"', text)
+        self.assertIn("timeout-minutes: 300", text)
         self.assertIn("UTC", text)
         self.assertIn("東京", text)
         self.assertIn("香港", text)
@@ -286,6 +288,33 @@ class SkipPathTest(unittest.TestCase):
         self.assertEqual(summary, "後備正文")
         self.assertEqual(client.calls, 1)
         self.assertEqual(bot.fail_count, 1)
+
+    def test_delayed_run_keeps_all_sixty_articles(self):
+        now = beijing(2026, 12, 14, 14, 34, 19)
+        waits = []
+
+        def sleep(seconds):
+            nonlocal now
+            waits.append(seconds)
+            now += timedelta(seconds=seconds)
+
+        client = ScriptedClient([completion("摘要")] * 60)
+        bot = AISummarizer(client=client, clock=lambda: now, sleeper=sleep)
+        for i in range(60):
+            self.assertEqual(bot.summarize(str(i), "內容"), "摘要")
+        self.assertEqual(waits, [12346])
+        self.assertEqual(client.calls, 60)
+        self.assertEqual(bot.peak_skip_count, 0)
+
+    def test_retry_waits_and_rechecks_on_wake(self):
+        client = ScriptedClient([TimeoutError(), completion("成功")])
+        waits = []
+        clock = scripted_clock(*(beijing(2026, 12, 14, h, m)
+                                 for h, m in [(8, 59), (9, 0), (11, 59), (12, 0)]))
+        bot = AISummarizer(client=client, clock=clock, sleeper=waits.append)
+        self.assertEqual(bot.summarize("題", "文"), "成功")
+        self.assertEqual(waits, [10805, 65])
+        self.assertEqual(client.calls, 2)
 
     def test_sdk_retries_stay_off_so_the_gate_sees_every_attempt(self):
         os.environ["DEEPSEEK_API_KEY"] = "test-key"

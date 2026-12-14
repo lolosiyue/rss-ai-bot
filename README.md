@@ -55,17 +55,12 @@ Actions → RSS AI Bot → Run workflow
 
 ## 📅 執行頻率
 
-預設每小時執行一次，可在 `.github/workflows/rss-bot.yml` 修改：
+每日香港時間 00:23（UTC 16:23）排程一次，每批最多 60 篇。GitHub Actions 可能延遲啟動。
 
-\`\`\`yaml
-schedule:
-  - cron: '0 */2 * * *'  # 改為每 2 小時
-\`\`\`
-
-## 📊 使用量
-
-- GitHub Actions: 約 1,440 分鐘/月（免費額度 2,000 分鐘）
-- Gemini API: 約 750K tokens/月（免費額度 1M tokens）
+工作流程設定 `WAIT_FOR_OFF_PEAK=1`。每次 DeepSeek 請求和重試前均檢查實際時間。
+若撞上尖峰，保留當前批次在記憶體中，等到香港時間 12:00 或 18:00 後再檢查並繼續。
+等待期間佔用 runner，整個作業限時 300 分鐘，並禁止並行執行。若作業中斷，未儲存的文章只能從後續 RSS 重新取得。
+本機未設定此變數時，尖峰仍直接略過。
 
 ## 📄 授權
 

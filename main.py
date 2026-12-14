@@ -7,6 +7,7 @@ RSS AI Bot - 主程式
 import json
 import os
 import sys
+import time
 from datetime import datetime
 from src.rss_fetcher import RSSFetcher
 from src.ai_summarizer import AISummarizer
@@ -73,7 +74,9 @@ def main():
     # 初始化模組
     storage = Storage()
     fetcher = RSSFetcher(config['feeds'])
-    summarizer = AISummarizer()
+    summarizer = AISummarizer(
+        sleeper=time.sleep if os.getenv("WAIT_FOR_OFF_PEAK") == "1" else None
+    )
     notifier = DiscordNotifier(os.getenv('DISCORD_WEBHOOK_URL'))
     
     try:

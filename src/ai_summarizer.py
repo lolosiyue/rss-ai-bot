@@ -7,7 +7,7 @@ from typing import Optional
 
 from openai import OpenAI
 
-from src.deepseek_pricing import is_deepseek_peak
+from src.deepseek_pricing import BEIJING, PEAK_WINDOWS, is_deepseek_peak
 
 
 class AISummarizer:
@@ -16,7 +16,7 @@ class AISummarizer:
     # 首次 + 1 次重試。SDK 重試設為 0，避免重試繞過尖峰檢查。
     _ATTEMPTS = 2
 
-    def __init__(self, client=None, clock=None):
+    def __init__(self, client=None, clock=None, *, sleeper=None):
         if client is None:
             self.client = OpenAI(
                 api_key=os.getenv("DEEPSEEK_API_KEY"),
@@ -26,6 +26,7 @@ class AISummarizer:
             )
         else:
             self.client = client
+        self._sleep = sleeper
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self.model = os.getenv("DEEPSEEK_MODEL", "deepseek-v4-flash")
 
@@ -34,13 +35,20 @@ class AISummarizer:
         self.peak_skip_count = 0
 
     def summarize(self, title: str, content: str) -> Optional[str]:
-        """總結文章。尖峰時段不呼叫 API，回傳 None（不標記已讀，留待下次離峰）。"""
+        """總結文章。排程模式保留文章等到離峰，未提供 sleeper 時略過。"""
         content = self._clean_html(content)
         content = content[:6000]
 
         for attempt in range(self._ATTEMPTS):
             # 每一次會計費的請求（含重試）當下重查，不只在作業開始時查一次。
-            if is_deepseek_peak(self._clock()):
+            while is_deepseek_peak(now := self._clock()):
+                if self._sleep is not None:
+                    local = now.astimezone(BEIJING)
+                    end = next(end for start, end in PEAK_WINDOWS if start <= local.time() < end)
+                    resume = datetime.combine(local.date(), end, tzinfo=BEIJING)
+                    print(f"⏸️ 保留本批文章，香港時間 {resume:%H:%M} 再檢查離峰狀態")
+                    self._sleep((resume - local).total_seconds() + 5)
+                    continue
                 self.peak_skip_count += 1
                 print("⏸️ DeepSeek 尖峰計價，不呼叫 API，這篇留待下次離峰")
                 return None
